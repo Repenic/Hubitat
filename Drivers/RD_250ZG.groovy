@@ -19,7 +19,7 @@ import groovy.transform.Field
 @Field static final Map RATE_OPTIONS = (1..10).collectEntries { [(it as String): (it as String)] }
 
 metadata {
-    definition(name: 'RD-250ZG Dimmer', namespace: 'repenic', author: 'Repenic Ltd.') {
+    definition(name: 'Repenic RD-250ZG', namespace: 'Repenic', author: 'Repenic Ltd.') {
         capability 'Actuator'
         capability 'Configuration'
         capability 'Refresh'
@@ -31,7 +31,7 @@ metadata {
         capability 'VoltageMeasurement'
         capability 'CurrentMeter'
 
-        fingerprint profileId: '0104', deviceId: '0101', inClusters: '0000,0003,0004,0005,0006,0008,000A,0702,0B04,0204,E003', outClusters: '0019', manufacturer: 'Repenic Ltd.', model: 'RD-250ZG'
+        fingerprint profileId: '0104', endpointId: '01', deviceId: '0101', inClusters: '0000,0003,0004,0005,0006,0008,000A,0702,0B04,1000,E003,E004', outClusters: '0019', manufacturer: 'Repenic Ltd.', model: 'RD-250ZG'
     }
 
     preferences {
