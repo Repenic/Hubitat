@@ -42,7 +42,6 @@ metadata {
         input name: 'maximumBrightness', type: 'number', title: 'Set maximum Brightness (%)', description: 'maximum brightness must be greater than minimum brightness.', range: '1..100', defaultValue: 100
         input name: 'outEdge', type: 'enum', title: 'Dimming mode', options: ['0': 'Leading edge', '1': 'Trailing edge'], defaultValue: '1'
         input name: 'defaultMoveRate', type: 'enum', title: 'Default Move Rate', options: RATE_OPTIONS, defaultValue: '3'
-        input name: 'childLock', type: 'bool', title: 'Child lock', defaultValue: false
 
         // Co-sleeping mode
         input name: 'sleepOnOff', type: 'bool', title: 'Co-sleeping mode', defaultValue: false
@@ -68,7 +67,6 @@ metadata {
 }
 
 def installed() {
-    log.info 'installed()'
     seedAppliedBaselines()
     state.onOff = 0
     state.meterMult = 1
@@ -82,7 +80,6 @@ def installed() {
 }
 
 def updated() {
-    log.info 'updated()'
     seedAppliedBaselines()
     List cmds = [
         setupStartUpOnOff(),
@@ -92,24 +89,19 @@ def updated() {
         setupMaxBrightness(),
         setupOutEdge(),
         setupDefaultMoveRate(),
-        setupChildLock(),
         setupSleepPattern(),
         setupWakeupPattern(),
         setupNightPattern(),
         syncTimeCmd(),
     ].findAll { it != null }.flatten()
     if (cmds) {
-        // log.info "updated(): sending ${cmds.size()} zigbee cmd(s)"
         sendHubCommand(new hubitat.device.HubMultiAction(cmds, hubitat.device.Protocol.ZIGBEE))
-    } else {
-        // log.info 'updated(): no change, nothing to send'
     }
 }
 
 def parse(String description) {
     def descMap = zigbee.parseDescriptionAsMap(description)
     if (descMap?.clusterInt == null) { return }
-    // log.info "parse(): ${descMap}"
     switch (descMap.clusterInt) {
         case 0x0006:
             switch (descMap.attrInt) {
@@ -132,13 +124,7 @@ def parse(String description) {
             break
         case 0x000A:
             if (descMap.attrInt == 0x0000) {
-                // log.info 'time attribute received, re-syncing time'
                 sendHubCommand(new hubitat.device.HubMultiAction(syncTimeCmd(), hubitat.device.Protocol.ZIGBEE))
-            }
-            break
-        case 0x0204:
-            if (descMap.attrInt == 0x0001) {
-                handleChildLockReport(hexToLong(descMap.value))
             }
             break
         case 0x0702:
@@ -220,7 +206,6 @@ private handleOnLevelReport(Long raw) {
 
 private handleMinBrightnessReport(Long raw) {
     if (raw == null) { return }
-    // log.info "handleMinBrightnessReport(): ${raw}"
     alreadyApplied('minimumBrightness', raw.intValue())
     device.updateSetting('minimumBrightness', [value: raw.intValue(), type: 'number'])
 }
@@ -229,13 +214,6 @@ private handleMaxBrightnessReport(Long raw) {
     if (raw == null) { return }
     alreadyApplied('maximumBrightness', raw.intValue())
     device.updateSetting('maximumBrightness', [value: raw.intValue(), type: 'number'])
-}
-
-private handleChildLockReport(Long raw) {
-    if (raw == null) { return }
-    Boolean locked = raw != 0
-    alreadyApplied('childLock', locked)
-    device.updateSetting('childLock', [value: locked, type: 'bool'])
 }
 
 private handleWorkModeReport(descMap, String description) {
@@ -328,13 +306,15 @@ def on() {
     state.onOff = 1
     String desc = "${device.displayName} is on"
     sendEvent(name: 'switch', value: 'on', descriptionText: desc)
-    zigbee.on()
+    List<String> cmds = []
+    cmds.addAll(zigbee.on())
+    cmds.addAll(zigbee.readAttribute(0x0008, 0x0000, [:], 500))
+    return cmds
 }
 
 def off() {
     state.onOff = 0
     String desc = "${device.displayName} is off"
-    sendEvent(name: 'level', value: 0)
     sendEvent(name: 'switch', value: 'off', descriptionText: desc)
     zigbee.off()
 }
@@ -376,7 +356,10 @@ private setupMinBrightness() {
     if (v == null) { return null }
     if (alreadyApplied('minimumBrightness', v)) { return null }
     Integer raw = Math.min(v as Integer, 99)
-    zigbee.writeAttribute(0x0008, 0xA000, 0x20, raw)
+    [
+        zigbee.writeAttribute(0x0008, 0xA000, 0x20, raw),
+        zigbee.setLevel(raw, 0),
+    ]
 }
 
 private setupMaxBrightness() {
@@ -399,14 +382,6 @@ private setupDefaultMoveRate() {
     if (v == null) { return null }
     if (alreadyApplied('defaultMoveRate', v)) { return null }
     zigbee.writeAttribute(0x0008, 0x0014, 0x20, v as Integer)
-}
-
-private setupChildLock() {
-    def v = settings.childLock
-    if (v == null) { return null }
-    if (alreadyApplied('childLock', v)) { return null }
-    // 0x0204 keypadLockout (enum8): 0 = noLockout, 1 = level1Lockout
-    zigbee.writeAttribute(0x0204, 0x0001, 0x30, v ? 1 : 0)
 }
 
 private setupSleepPattern() {
@@ -475,10 +450,9 @@ private syncTimeCmd() {
 }
 
 def configure() {
-    log.info 'configure()'
     List cmds = []
     // bindings
-    [0x0006, 0x0008, 0x000A, 0x0702, 0x0B04, 0x0204, 0xE003].each { c ->
+    [0x0006, 0x0008, 0x000A, 0x0702, 0x0B04, 0xE003].each { c ->
         cmds << "zdo bind 0x${device.deviceNetworkId} 0x${device.endpointId} 1 0x${zigbee.convertToHexString(c, 4)} {${device.zigbeeId}} {}"
     }
     // reporting
@@ -489,7 +463,6 @@ def configure() {
         zigbee.configureReporting(0x0B04, 0x0505, 0x21, 10, 300, 1, [:], 0),            // rmsVoltage
         zigbee.configureReporting(0x0B04, 0x0508, 0x21, 10, 300, 1, [:], 0),            // rmsCurrent
         zigbee.configureReporting(0x0B04, 0x050B, 0x29, 10, 300, 1, [:], 0),            // activePower
-        zigbee.configureReporting(0x0204, 0x0001, 0x30, 0, 300, null, [:], 0),          // keypadLockout
     ]
     cmds += syncTimeCmd()
     cmds += readAllAttributes()
@@ -497,7 +470,6 @@ def configure() {
 }
 
 def refresh() {
-    log.info 'refresh()'
     List cmds = readAllAttributes()
     cmds += syncTimeCmd()
     return delayBetween(cmds.flatten() as List, 200)
@@ -511,7 +483,6 @@ private readAllAttributes() {
         zigbee.readAttribute(0x0008, [0x0000, 0xA000, 0xA003, 0x0011, 0x0014, 0xA004, 0xB000]),
         zigbee.readAttribute(0x0702, [0x0000]),
         zigbee.readAttribute(0x0B04, [0x0505, 0x0508, 0x050B]),
-        zigbee.readAttribute(0x0204, [0x0001]),
         zigbee.readAttribute(0xE003, [0x0000, 0x0001, 0x0002]),
     ]
 }
@@ -541,14 +512,12 @@ private void seedAppliedBaselines() {
         'maximumBrightness':'100',
         'outEdge':          '1',
         'defaultMoveRate':  '3',
-        'childLock':        'false',
         'sleepPattern':     [0, 10, 0, 0, 30, 0].toString(),
         'wakeupPattern':    [0, 10, 0, 0xFE, 30, 0].toString(),
         'nightPattern':     [0, 0, 0, 25, 6, 0].toString(),
     ]
     state.applied = applied
     state.appliedSeeded = true
-    // log.info "seedAppliedBaselines: initialized ${applied.size()} defaults"
 }
 
 private boolean alreadyApplied(String name, def value) {
@@ -558,7 +527,6 @@ private boolean alreadyApplied(String name, def value) {
     boolean same = (recorded == key)
     applied[name] = key
     state.applied = applied
-    // log.info "alreadyApplied: ${name} current=${key} recorded=${recorded} => ${same ? 'SKIP(unchanged)' : 'SEND(changed)'}"
     return same
 }
 
